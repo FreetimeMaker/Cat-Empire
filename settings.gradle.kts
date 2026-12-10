@@ -22,6 +22,9 @@ dependencyResolutionManagement {
                 "Donations",
                 "FreetimeWarn",
                 "Notifications",
+                "Games",
+                "Store",
+                "Updater",
             )
             .forEach { module ->
                 withModule("com.github.FreetimeMaker.Freetime-Core:$module") {
