@@ -53,6 +53,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Template"
+rootProject.name = "Cat-Empire"
 
 include(":app")

@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "com.freetime.template"
+    namespace = "com.freetime.catempire"
     compileSdk {
         version =
             release(37) {
@@ -13,7 +13,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.freetime.template"
+        applicationId = "com.freetime.catempire"
         minSdk = 24
         targetSdk = 37
         versionCode = 1
@@ -44,6 +44,9 @@ dependencies {
     implementation(libs.freetime.browser)
     implementation(libs.freetime.donations)
     implementation(libs.freetime.warn)
+    implementation(libs.freetime.games)
+    implementation(libs.freetime.store)
+    implementation(libs.freetime.updater)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui)
