@@ -1,9 +1,13 @@
 package com.freetime.catempire
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,253 +15,374 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.Icon
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.freetime.browser.FreetimeBrowser
-import com.freetime.core.FreetimeCore
 import com.freetime.design.AppTheme
-import com.freetime.design.FloatingBottomNavigationBar
-import com.freetime.design.FloatingBottomNavigationGlassRoot
-import com.freetime.design.FloatingBottomNavigationItem
 import com.freetime.design.ThemeMode
-import com.freetime.donations.DonationTarget
-import com.freetime.donations.FreetimeDonationScreen
-import com.freetime.warn.FreetimeWarn
-import com.freetime.warn.rememberFreetimeWarnState
+import java.text.NumberFormat
+import java.util.Calendar
+import kotlin.math.floor
 
 class MainActivity : ComponentActivity() {
+    private val saves by lazy {
+        getSharedPreferences("cat_empire", MODE_PRIVATE)
+    }
+    private val handler = Handler(Looper.getMainLooper())
+    private var economy by mutableStateOf(CatEconomy())
+    private var welcomeTreats by mutableStateOf(0.0)
+    private var lastTick = 0L
+    private val ticker =
+        object : Runnable {
+            override fun run() {
+                settleIncome()
+                handler.postDelayed(this, 250)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { TemplateApp() }
+        setContent {
+            CatEmpireScreen(
+                economy = economy,
+                welcomeTreats = welcomeTreats,
+                onDismissWelcome = { welcomeTreats = 0.0 },
+                onClaimDaily = {
+                    settleIncome()
+                    economy = economy.claimDaily()
+                    save()
+                },
+                onPet = {
+                    settleIncome()
+                    economy = economy.pet()
+                    save()
+                },
+                onBuy = { upgrade ->
+                    settleIncome()
+                    economy = economy.buy(upgrade)
+                    save()
+                },
+            )
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val restored =
+            CatEconomy(
+                treats = Double.fromBits(saves.getLong("treats", 0L)),
+                levels =
+                    Upgrade.entries.associateWith { saves.getInt(it.name, 0) },
+                purrStep = saves.getInt("purr_step", 0),
+                daily =
+                    DailyProgress(
+                            day = saves.getInt("daily_day", 0),
+                            pets = saves.getInt("daily_pets", 0),
+                            purchases = saves.getInt("daily_purchases", 0),
+                            claimed = saves.getBoolean("daily_claimed", false),
+                        )
+                        .forDay(currentCafeDay()),
+            )
+        val elapsed =
+            offlineElapsed(
+                saves.getLong("saved_at", 0L),
+                System.currentTimeMillis(),
+            )
+        val earned = restored.earning(elapsed)
+        if (earned >= 1) welcomeTreats = earned
+        economy = restored.advance(elapsed)
+        lastTick = SystemClock.elapsedRealtime()
+        save()
+        handler.post(ticker)
+    }
+
+    override fun onStop() {
+        handler.removeCallbacks(ticker)
+        settleIncome()
+        save()
+        super.onStop()
+    }
+
+    private fun settleIncome() {
+        val now = SystemClock.elapsedRealtime()
+        economy =
+            economy.advance(now - lastTick).let {
+                val daily = it.daily.forDay(currentCafeDay())
+                if (daily == it.daily) it else it.copy(daily = daily)
+            }
+        lastTick = now
+    }
+
+    private fun save() {
+        val editor =
+            saves
+                .edit()
+                .putLong("treats", economy.treats.toBits())
+                .putLong("saved_at", System.currentTimeMillis())
+                .putInt("purr_step", economy.purrStep)
+                .putInt("daily_day", economy.daily.day)
+                .putInt("daily_pets", economy.daily.pets)
+                .putInt("daily_purchases", economy.daily.purchases)
+                .putBoolean("daily_claimed", economy.daily.claimed)
+        Upgrade.entries.forEach { editor.putInt(it.name, economy.owned(it)) }
+        editor.apply()
     }
 }
 
+private fun currentCafeDay(): Int =
+    Calendar.getInstance().run {
+        get(Calendar.YEAR) * 366 + get(Calendar.DAY_OF_YEAR)
+    }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun TemplateApp() {
-    val context = LocalContext.current
-    var selectedTab by remember { mutableIntStateOf(0) }
-    val warning =
-        rememberFreetimeWarnState(
-            context = context,
-            appName = "Template",
-            versionCode = 1L,
+private fun CatEmpireScreen(
+    economy: CatEconomy,
+    welcomeTreats: Double,
+    onDismissWelcome: () -> Unit,
+    onClaimDaily: () -> Unit,
+    onPet: () -> Unit,
+    onBuy: (Upgrade) -> Unit,
+) {
+    val inParty = economy.partyPetsLeft > 0
+    val petCorner by
+        animateDpAsState(
+            if (inParty) 32.dp else 62.dp,
+            label = "Mochi button shape",
         )
-
-    AppTheme(
-        themeMode = ThemeMode.AUTO_TIME,
-        lightHour = 7,
-        darkHour = 19,
-        floatingBottomNavigationGlassEnabled = true,
-    ) {
-        FloatingBottomNavigationGlassRoot(
-            modifier = Modifier.fillMaxSize(),
-            source = {
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    MaterialTheme.colorScheme.background,
-                                    MaterialTheme.colorScheme.primaryContainer
-                                        .copy(alpha = 0.35f),
-                                    MaterialTheme.colorScheme.tertiaryContainer
-                                        .copy(alpha = 0.25f),
-                                ),
-                            ),
-                        ),
-                )
-            },
-        ) {
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                containerColor = Color.Transparent,
-                bottomBar = {
-                    val items =
-                        listOf(
-                            FloatingBottomNavigationItem(
-                                label = "Home",
-                                icon = {
-                                    Icon(
-                                        Icons.Default.Home,
-                                        contentDescription = "Home",
-                                    )
-                                },
-                            ),
-                            FloatingBottomNavigationItem(
-                                label = "Settings",
-                                icon = {
-                                    Icon(
-                                        Icons.Default.Settings,
-                                        contentDescription = "Settings",
-                                    )
-                                },
-                            ),
-                            FloatingBottomNavigationItem(
-                                label = "Donate",
-                                icon = {
-                                    Icon(
-                                        Icons.Default.Add,
-                                        contentDescription = "Donate",
-                                    )
-                                },
-                            ),
-                        )
-
-                    FloatingBottomNavigationBar(
-                        items = items,
-                        selectedItemIndex =
-                            when (selectedTab) {
-                                0 -> 0
-                                1 -> 1
-                                3 -> 2
-                                else -> 0
-                            },
-                        onItemSelected = { index ->
-                            selectedTab =
-                                when (index) {
-                                    0 -> 0
-                                    1 -> 1
-                                    else -> 3
-                                }
-                        },
-                        searchItem =
-                            FloatingBottomNavigationItem(
-                                label = "Browser",
-                                icon = {
-                                    Icon(
-                                        Icons.Default.Search,
-                                        contentDescription = "Browser",
-                                    )
-                                },
-                            ),
-                        searchSelected = selectedTab == 2,
-                        onSearchSelected = { selectedTab = 2 },
+    AppTheme(themeMode = ThemeMode.SYSTEM) {
+        DistributionNotice()
+        val colors = MaterialTheme.colorScheme
+        Scaffold(containerColor = colors.background) { insets ->
+            Box(
+                modifier = Modifier.fillMaxSize().padding(insets),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
+                    modifier =
+                        Modifier.widthIn(max = 560.dp)
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(
+                        "THE COZY CAT CAFÉ",
+                        color = colors.primary,
+                        style = MaterialTheme.typography.labelLarge,
                     )
-                },
-            ) { innerPadding ->
-                when (selectedTab) {
-                    0 -> HomeScreen(Modifier.padding(innerPadding))
-                    1 -> SettingsScreen(Modifier.padding(innerPadding))
-                    2 -> BrowserScreen(Modifier.padding(innerPadding))
-                    else -> DonationScreen(Modifier.padding(innerPadding))
+                    Text(
+                        "Cat Empire",
+                        style = MaterialTheme.typography.displaySmall,
+                    )
+                    val heroColor =
+                        if (inParty) colors.tertiaryContainer
+                        else colors.primaryContainer
+                    val heroInk =
+                        if (inParty) colors.onTertiaryContainer
+                        else colors.onPrimaryContainer
+                    Column(
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .background(
+                                    heroColor,
+                                    RoundedCornerShape(36.dp),
+                                )
+                                .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            formatTreats(economy.treats),
+                            style = MaterialTheme.typography.displayMedium,
+                            color = heroInk,
+                        )
+                        Text(
+                            "TREATS IN THE JAR",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = heroInk,
+                        )
+                        Button(
+                            onClick = onPet,
+                            shape = RoundedCornerShape(petCorner),
+                            modifier = Modifier.size(124.dp),
+                        ) {
+                            Text("Pet Mochi", textAlign = TextAlign.Center)
+                        }
+                        Text(
+                            "Pet Mochi · +${economy.currentPetReward} per pet",
+                            color = heroInk,
+                        )
+                        Text(
+                            "${economy.treatsPerSecond} treats / sec",
+                            color = heroInk,
+                        )
+                        val partyProgress =
+                            if (inParty) {
+                                economy.partyPetsLeft.toFloat() /
+                                    PURR_PARTY_PETS
+                            } else {
+                                economy.purrStep.toFloat() / PURR_CHARGE_PETS
+                            }
+                        Text(
+                            if (inParty)
+                                "Purr Party! ${economy.partyPetsLeft} triple-treat pets left"
+                            else
+                                "Purr Party charge · ${economy.purrStep}/$PURR_CHARGE_PETS",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = heroInk,
+                        )
+                        LinearWavyProgressIndicator(
+                            progress = { partyProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = heroInk,
+                            trackColor = heroInk.copy(alpha = 0.24f),
+                        )
+                    }
+                    if (welcomeTreats >= 1) {
+                        Card(
+                            colors =
+                                CardDefaults.cardColors(
+                                    containerColor = colors.secondaryContainer,
+                                ),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                Text(
+                                    "Welcome back!",
+                                    style =
+                                        MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    "Your cats earned ${formatTreats(welcomeTreats)} treats while you were away.",
+                                )
+                                OutlinedButton(onClick = onDismissWelcome) {
+                                    Text("Dismiss")
+                                }
+                            }
+                        }
+                    }
+                    DailyOrderCard(economy, onClaimDaily)
+                    Text(
+                        "Grow your café",
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    Text(
+                        "Spoil Mochi or recruit cats to earn treats, even while you're away.",
+                        color = colors.onSurfaceVariant,
+                    )
+                    Upgrade.entries.forEach { upgrade ->
+                        UpgradeCard(upgrade, economy, onBuy)
+                    }
+                    Text(
+                        "The café earns treats for up to 8 hours while you're away.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    StoreUpdateCard()
                 }
             }
         }
-
-        FreetimeWarn(
-            state = warning,
-            onLearnMore = {
-                FreetimeBrowser.openExternal(
-                    context,
-                    "https://github.com/FreetimeMaker/Freetime-Core",
-                )
-            },
-        )
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun HomeScreen(modifier: Modifier = Modifier) {
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+private fun DailyOrderCard(economy: CatEconomy, onClaim: () -> Unit) {
+    val daily = economy.daily
+    val order = daily.order
+    val colors = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        colors =
+            CardDefaults.cardColors(containerColor = colors.secondaryContainer),
     ) {
-        Text(
-            "Freetime Core Template",
-            style = MaterialTheme.typography.headlineMedium,
-        )
-        Text(
-            text = "SDK: ${FreetimeCore.SDK_VERSION}",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    "Material 3 Expressive",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    "Normal content uses Material 3 Expressive and Material You.",
-                )
-                Text(
-                    "Liquid Glass is reserved for the floating bottom navigation.",
-                )
+        Column(
+            Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "TODAY'S CAFÉ ORDER",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Text(order.title, style = MaterialTheme.typography.headlineSmall)
+            Text("Pet Mochi · ${daily.pets}/${order.pets}")
+            if (order.purchases > 0)
+                Text("Buy upgrades · ${daily.purchases}/${order.purchases}")
+            LinearWavyProgressIndicator(
+                progress = { daily.fraction },
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.onSecondaryContainer,
+                trackColor = colors.onSecondaryContainer.copy(alpha = 0.24f),
+            )
+            when {
+                daily.claimed ->
+                    Text("Reward collected! A new order arrives tomorrow.")
+                daily.complete ->
+                    Button(onClick = onClaim) {
+                        Text(
+                            "Claim ${formatTreats(economy.dailyReward)} treats",
+                        )
+                    }
+                else ->
+                    Text("Reward: ${formatTreats(economy.dailyReward)} treats")
             }
         }
     }
 }
 
 @Composable
-private fun SettingsScreen(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+private fun UpgradeCard(
+    upgrade: Upgrade,
+    economy: CatEconomy,
+    onBuy: (Upgrade) -> Unit,
+) {
+    val owned = economy.owned(upgrade)
+    val cost = upgrade.cost(owned)
+    Card(
+        colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineMedium)
-        Text("AUTO_TIME: light from 07:00, dark from 19:00.")
-        Text("Floating bottom navigation Liquid Glass is enabled.")
-    }
-}
-
-@Composable
-private fun BrowserScreen(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    Column(
-        modifier = modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text("Browser", style = MaterialTheme.typography.headlineMedium)
-        Button(
-            onClick = {
-                FreetimeBrowser.openExternal(context, "https://free-time.me")
-            },
-        ) {
-            Text("Open website")
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(upgrade.title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                "${upgrade.description} · Owned: $owned",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            OutlinedButton(
+                onClick = { onBuy(upgrade) },
+                enabled = cost.isFinite() && economy.treats >= cost,
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text(
+                    if (cost.isFinite()) "Buy · ${formatTreats(cost)} treats"
+                    else "Max level",
+                )
+            }
         }
     }
 }
 
-@Composable
-private fun DonationScreen(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    FreetimeDonationScreen(
-        targets =
-            listOf(
-                DonationTarget.Link(
-                    label = "OpenCollective",
-                    url = "https://opencollective.com/freetimemaker",
-                ),
-            ),
-        onLinkClick = { FreetimeBrowser.openExternal(context, it.url) },
-        modifier = modifier.fillMaxSize(),
-    )
-}
+private fun formatTreats(amount: Double): String =
+    NumberFormat.getIntegerInstance().format(floor(amount))

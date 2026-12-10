@@ -35,18 +35,16 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
 dependencies {
-    implementation(libs.freetime.core)
     implementation(libs.freetime.design)
-    implementation(libs.freetime.browser)
-    implementation(libs.freetime.donations)
-    implementation(libs.freetime.warn)
     implementation(libs.freetime.games)
     implementation(libs.freetime.store)
     implementation(libs.freetime.updater)
+    implementation(libs.freetime.warn)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui)
