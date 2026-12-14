@@ -18,10 +18,7 @@ dependencyResolutionManagement {
         listOf(
                 "Core",
                 "Design",
-                "Browser",
-                "Donations",
                 "FreetimeWarn",
-                "Notifications",
                 "Games",
                 "Store",
                 "Updater",
